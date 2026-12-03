@@ -1907,6 +1907,11 @@ async function chamarAvisos(body){
 // a marca de "avisos ativados" é separada para equipe e para cada cliente (o mesmo aparelho pode ser os dois)
 const marcaAvisos = () => MODE==='client' ? 'aprova_avisos_cli_'+clientToken : 'aprova_avisos_equipe';
 function avisosAtivos(){ return pushSuportado() && Notification.permission==='granted' && lerLocal(marcaAvisos())==='1'; }
+// nenhuma etapa da ativação pode ficar esperando para sempre: passou de 20s, mostra em qual travou
+const comPrazo = (p, etapa) => new Promise((ok, erro) => {
+  const t=setTimeout(()=>erro(new Error('A ativação travou ao '+etapa+'. Feche o app, abra de novo e tente outra vez.')), 20000);
+  p.then(v=>{ clearTimeout(t); ok(v); }, e=>{ clearTimeout(t); erro(e); });
+});
 async function ativarAvisos(btn){
   if(ehIphone() && !emApp()) return guiaIphone(true);   // no iPhone, só pelo ícone na tela de início
   if(!pushSuportado()){
@@ -1919,16 +1924,19 @@ async function ativarAvisos(btn){
   try{
     const perm=await Notification.requestPermission();
     if(perm!=='granted') throw new Error('Notificações bloqueadas. Toque no ícone ao lado do endereço → Permissões → Notificações → Permitir, e tente de novo.');
-    const reg=await navigator.serviceWorker.register('sw.js');
-    await navigator.serviceWorker.ready;
-    const { chave }=await chamarAvisos({ acao:'chave' });
-    let ins=await reg.pushManager.getSubscription();
-    if(!ins) ins=await reg.pushManager.subscribe({ userVisibleOnly:true, applicationServerKey:base64ParaBytes(chave) });
-    await chamarAvisos({ acao:'inscrever', inscricao:ins.toJSON(), token:MODE==='client'?clientToken:undefined });
+    const reg=await comPrazo(navigator.serviceWorker.register('sw.js'),'preparar o app');
+    await comPrazo(navigator.serviceWorker.ready,'preparar o app');
+    const { chave }=await comPrazo(chamarAvisos({ acao:'chave' }),'falar com o servidor');
+    let ins=await comPrazo(reg.pushManager.getSubscription(),'registrar o aparelho');
+    if(!ins) ins=await comPrazo(reg.pushManager.subscribe({ userVisibleOnly:true, applicationServerKey:base64ParaBytes(chave) }),'registrar o aparelho');
+    await comPrazo(chamarAvisos({ acao:'inscrever', inscricao:ins.toJSON(), token:MODE==='client'?clientToken:undefined }),'salvar no servidor');
     gravarLocal(marcaAvisos(),'1');
     toast('🔔 Avisos ativados neste aparelho!');
     document.querySelectorAll('.avisos-card').forEach(el=>el.remove());
     const sb2=$('btnAvisosEquipe'); if(sb2) sb2.outerHTML=botaoAvisosEquipe();
+    // botão da janela do sininho: continua na tela, então precisa mostrar que terminou
+    const st=$('avStatus');
+    if(st){ st.innerHTML='Avisos neste aparelho: <b>ativados ✅</b>'; if(btn){ btn.disabled=false; btn.textContent='Reativar'; } }
   }catch(e){
     console.error(e); toast('❌ '+(e.message||'Não foi possível ativar os avisos'));
     if(btn){ btn.disabled=false; btn.innerHTML=rotulo; }
@@ -1960,7 +1968,7 @@ async function abrirSininho(){
   // no cliente, o sininho sempre oferece (re)ativar os avisos neste aparelho, sem depender do cartão
   const podeCliente = MODE==='client' && (!aparelhoDaEquipe() || EQUIPE_TAMBEM_CLIENTE.includes(emailDaEquipe().toLowerCase()));
   const ativar = podeCliente ? `<div style="display:flex;align-items:center;gap:10px;background:var(--plug-blue-tint);border-radius:10px;padding:10px 12px;margin-bottom:8px">
-      <span style="flex:1;font-size:13px;color:var(--ink-soft)">Avisos neste aparelho: <b>${avisosAtivos()?'ativados ✅':'desativados'}</b></span>
+      <span id="avStatus" style="flex:1;font-size:13px;color:var(--ink-soft)">Avisos neste aparelho: <b>${avisosAtivos()?'ativados ✅':'desativados'}</b></span>
       <button class="btn btn-accent btn-sm" onclick="ativarAvisos(this)">${avisosAtivos()?'Reativar':'Ativar avisos'}</button></div>` : '';
   openModal(`<div class="modal-head"><h3>🔔 Notificações</h3><button class="icon-btn" onclick="closeModal()">✕</button></div>
     <div class="modal-body" style="padding-top:6px">${ativar}${lista||`<p style="color:var(--ink-soft);font-size:14px;padding:18px 0;text-align:center">${MODE==='client'?'Nenhuma notificação ainda.':'Nenhuma resposta de cliente ainda.'}</p>`}</div>`);
